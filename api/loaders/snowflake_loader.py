@@ -527,7 +527,10 @@ class SnowflakeLoader(BaseLoader):
                 prefix = graph_id
 
             # Reuse the existing load method to reload the schema
-            success, message = await SnowflakeLoader.load(prefix, db_url)
+            success = False
+            message = ""
+            async for progress_tuple in SnowflakeLoader.load(prefix, db_url):
+                success, message = progress_tuple
 
             if success:
                 logging.info("Graph schema refreshed successfully.")
