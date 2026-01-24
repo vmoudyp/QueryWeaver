@@ -319,3 +319,69 @@ class TestSnowflakeLoader:
         # Verify result
         assert len(result) == 3
         assert result == ['1', '2', '3']
+
+    def test_validate_identifier_valid(self):
+        """Test validation of valid identifiers."""
+        # Valid identifiers should not raise
+        SnowflakeLoader._validate_identifier("valid_table", "table")
+        SnowflakeLoader._validate_identifier("TABLE123", "table")
+        SnowflakeLoader._validate_identifier("column_name", "column")
+        SnowflakeLoader._validate_identifier("DB_NAME", "database")
+        SnowflakeLoader._validate_identifier("schema$name", "schema")
+
+    def test_validate_identifier_invalid(self):
+        """Test validation of invalid identifiers."""
+        # Invalid characters
+        with pytest.raises(ValueError, match="Invalid identifier"):
+            SnowflakeLoader._validate_identifier("table'; DROP TABLE users--", "identifier")
+
+        with pytest.raises(ValueError, match="Invalid identifier"):
+            SnowflakeLoader._validate_identifier("table name", "identifier")
+
+        with pytest.raises(ValueError, match="Invalid identifier"):
+            SnowflakeLoader._validate_identifier("table-name", "identifier")
+
+        with pytest.raises(ValueError, match="Invalid identifier"):
+            SnowflakeLoader._validate_identifier("table.name", "identifier")
+
+        # Too long
+        with pytest.raises(ValueError, match="exceeds maximum length"):
+            SnowflakeLoader._validate_identifier("a" * 256, "identifier")
+
+    def test_quote_identifier(self):
+        """Test identifier quoting."""
+        # Simple identifier
+        assert SnowflakeLoader._quote_identifier("table_name") == '"table_name"'
+
+        # Identifier with double quotes
+        assert SnowflakeLoader._quote_identifier('table"name') == '"table""name"'
+
+        # Identifier with multiple double quotes
+        assert SnowflakeLoader._quote_identifier('t"a"b"le') == '"t""a""b""le"'
+
+    def test_execute_sample_query_with_invalid_identifiers(self):
+        """Test sample query with invalid identifiers."""
+        mock_cursor = MagicMock()
+
+        # Invalid table name
+        with pytest.raises(ValueError, match="Invalid table name"):
+            SnowflakeLoader._execute_sample_query(
+                mock_cursor, 'table; DROP TABLE users--', 'column', 3
+            )
+
+        # Invalid column name
+        with pytest.raises(ValueError, match="Invalid column name"):
+            SnowflakeLoader._execute_sample_query(
+                mock_cursor, 'valid_table', 'col; DROP TABLE users--', 3
+            )
+
+        # Invalid sample size
+        with pytest.raises(ValueError, match="sample_size must be a positive integer"):
+            SnowflakeLoader._execute_sample_query(
+                mock_cursor, 'valid_table', 'valid_column', -1
+            )
+
+        with pytest.raises(ValueError, match="sample_size must be a positive integer"):
+            SnowflakeLoader._execute_sample_query(
+                mock_cursor, 'valid_table', 'valid_column', "not an int"
+            )

@@ -55,6 +55,43 @@ class SnowflakeLoader(BaseLoader):
     ]
 
     @staticmethod
+    def _validate_identifier(identifier: str, identifier_type: str = "identifier") -> None:
+        """
+        Validate that an identifier (table, column, database, schema name) is safe.
+
+        Args:
+            identifier: The identifier to validate
+            identifier_type: Type of identifier for error messages
+
+        Raises:
+            ValueError: If identifier contains invalid characters
+        """
+        # Allow alphanumeric, underscore, dollar sign, and limit to reasonable length
+        # Snowflake identifiers can contain these characters when quoted
+        if not re.match(r'^[A-Za-z0-9_$]+$', identifier):
+            raise ValueError(
+                f"Invalid {identifier_type}: {identifier!r}. "
+                "Only alphanumeric characters, underscore, and dollar sign are allowed."
+            )
+        if len(identifier) > 255:
+            raise ValueError(f"Invalid {identifier_type}: exceeds maximum length of 255")
+
+    @staticmethod
+    def _quote_identifier(identifier: str) -> str:
+        """
+        Safely quote a Snowflake identifier by escaping double quotes.
+
+        Args:
+            identifier: The identifier to quote
+
+        Returns:
+            Quoted identifier safe for SQL interpolation
+        """
+        # Escape any existing double quotes by doubling them
+        escaped = identifier.replace('"', '""')
+        return f'"{escaped}"'
+
+    @staticmethod
     def _execute_sample_query(
         cursor, table_name: str, col_name: str, sample_size: int = 3
     ) -> List[Any]:
@@ -62,14 +99,28 @@ class SnowflakeLoader(BaseLoader):
         Execute query to get random sample values for a column.
         Snowflake implementation using SAMPLE for random sampling.
         """
+        # Validate identifiers to prevent SQL injection
+        SnowflakeLoader._validate_identifier(table_name, "table name")
+        SnowflakeLoader._validate_identifier(col_name, "column name")
+
+        # Validate sample_size is a positive integer
+        if not isinstance(sample_size, int) or sample_size <= 0:
+            raise ValueError(f"sample_size must be a positive integer, got {sample_size!r}")
+
+        # Quote identifiers safely
+        quoted_table = SnowflakeLoader._quote_identifier(table_name)
+        quoted_col = SnowflakeLoader._quote_identifier(col_name)
+
+        sample_rows = sample_size * 10
+
         query = f"""
-            SELECT DISTINCT "{col_name}"
-            FROM "{table_name}"
-            WHERE "{col_name}" IS NOT NULL
-            SAMPLE ({sample_size * 10} ROWS)
-            LIMIT {sample_size};
+            SELECT DISTINCT {quoted_col}
+            FROM {quoted_table}
+            WHERE {quoted_col} IS NOT NULL
+            SAMPLE (%s ROWS)
+            LIMIT %s;
         """
-        cursor.execute(query)
+        cursor.execute(query, (sample_rows, sample_size))
 
         sample_results = cursor.fetchall()
         return [row[0] for row in sample_results if row[0] is not None]
@@ -215,16 +266,22 @@ class SnowflakeLoader(BaseLoader):
         Returns:
             Dict containing table information
         """
+        # Validate identifiers to prevent SQL injection
+        SnowflakeLoader._validate_identifier(db_name, "database name")
+        SnowflakeLoader._validate_identifier(schema_name, "schema name")
+
         entities = {}
 
         # Get all tables in the schema
+        # Use quoted identifiers for database name, parameterize schema_name
+        quoted_db = SnowflakeLoader._quote_identifier(db_name)
         cursor.execute(f"""
             SELECT TABLE_NAME, COMMENT
-            FROM {db_name}.INFORMATION_SCHEMA.TABLES
-            WHERE TABLE_SCHEMA = '{schema_name}'
+            FROM {quoted_db}.INFORMATION_SCHEMA.TABLES
+            WHERE TABLE_SCHEMA = %s
             AND TABLE_TYPE = 'BASE TABLE'
             ORDER BY TABLE_NAME;
-        """)
+        """, (schema_name,))
 
         tables = cursor.fetchall()
 
@@ -273,6 +330,13 @@ class SnowflakeLoader(BaseLoader):
         Returns:
             Dict containing column information
         """
+        # Validate identifiers to prevent SQL injection
+        SnowflakeLoader._validate_identifier(db_name, "database name")
+        SnowflakeLoader._validate_identifier(schema_name, "schema name")
+        SnowflakeLoader._validate_identifier(table_name, "table name")
+
+        quoted_db = SnowflakeLoader._quote_identifier(db_name)
+
         cursor.execute(f"""
             SELECT
                 COLUMN_NAME,
@@ -280,11 +344,11 @@ class SnowflakeLoader(BaseLoader):
                 IS_NULLABLE,
                 COLUMN_DEFAULT,
                 COMMENT
-            FROM {db_name}.INFORMATION_SCHEMA.COLUMNS
-            WHERE TABLE_SCHEMA = '{schema_name}'
-            AND TABLE_NAME = '{table_name}'
+            FROM {quoted_db}.INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA = %s
+            AND TABLE_NAME = %s
             ORDER BY ORDINAL_POSITION;
-        """)
+        """, (schema_name, table_name))
 
         columns = cursor.fetchall()
         columns_info = {}
@@ -292,29 +356,29 @@ class SnowflakeLoader(BaseLoader):
         # Get primary key information
         cursor.execute(f"""
             SELECT COLUMN_NAME
-            FROM {db_name}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            JOIN {db_name}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+            FROM {quoted_db}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+            JOIN {quoted_db}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
                 ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
                 AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
                 AND tc.TABLE_NAME = kcu.TABLE_NAME
-            WHERE tc.TABLE_SCHEMA = '{schema_name}'
-            AND tc.TABLE_NAME = '{table_name}'
+            WHERE tc.TABLE_SCHEMA = %s
+            AND tc.TABLE_NAME = %s
             AND tc.CONSTRAINT_TYPE = 'PRIMARY KEY';
-        """)
+        """, (schema_name, table_name))
         primary_keys = {row['COLUMN_NAME'] for row in cursor.fetchall()}
 
         # Get foreign key information
         cursor.execute(f"""
             SELECT COLUMN_NAME
-            FROM {db_name}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            JOIN {db_name}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+            FROM {quoted_db}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+            JOIN {quoted_db}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
                 ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
                 AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
                 AND tc.TABLE_NAME = kcu.TABLE_NAME
-            WHERE tc.TABLE_SCHEMA = '{schema_name}'
-            AND tc.TABLE_NAME = '{table_name}'
+            WHERE tc.TABLE_SCHEMA = %s
+            AND tc.TABLE_NAME = %s
             AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY';
-        """)
+        """, (schema_name, table_name))
         foreign_keys_cols = {row['COLUMN_NAME'] for row in cursor.fetchall()}
 
         for col_info in columns:
@@ -380,25 +444,32 @@ class SnowflakeLoader(BaseLoader):
         Returns:
             List of foreign key dictionaries
         """
+        # Validate identifiers to prevent SQL injection
+        SnowflakeLoader._validate_identifier(db_name, "database name")
+        SnowflakeLoader._validate_identifier(schema_name, "schema name")
+        SnowflakeLoader._validate_identifier(table_name, "table name")
+
+        quoted_db = SnowflakeLoader._quote_identifier(db_name)
+
         cursor.execute(f"""
             SELECT
                 tc.CONSTRAINT_NAME,
                 kcu.COLUMN_NAME,
                 ccu.TABLE_NAME AS REFERENCED_TABLE_NAME,
                 ccu.COLUMN_NAME AS REFERENCED_COLUMN_NAME
-            FROM {db_name}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            JOIN {db_name}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+            FROM {quoted_db}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+            JOIN {quoted_db}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
                 ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
                 AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
                 AND tc.TABLE_NAME = kcu.TABLE_NAME
-            JOIN {db_name}.INFORMATION_SCHEMA.CONSTRAINT_COLUMN_USAGE ccu
+            JOIN {quoted_db}.INFORMATION_SCHEMA.CONSTRAINT_COLUMN_USAGE ccu
                 ON tc.CONSTRAINT_NAME = ccu.CONSTRAINT_NAME
                 AND tc.TABLE_SCHEMA = ccu.TABLE_SCHEMA
-            WHERE tc.TABLE_SCHEMA = '{schema_name}'
-            AND tc.TABLE_NAME = '{table_name}'
+            WHERE tc.TABLE_SCHEMA = %s
+            AND tc.TABLE_NAME = %s
             AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
             ORDER BY tc.CONSTRAINT_NAME, kcu.ORDINAL_POSITION;
-        """)
+        """, (schema_name, table_name))
 
         foreign_keys = []
         for fk_info in cursor.fetchall():
@@ -426,6 +497,12 @@ class SnowflakeLoader(BaseLoader):
         Returns:
             Dict containing relationship information
         """
+        # Validate identifiers to prevent SQL injection
+        SnowflakeLoader._validate_identifier(db_name, "database name")
+        SnowflakeLoader._validate_identifier(schema_name, "schema name")
+
+        quoted_db = SnowflakeLoader._quote_identifier(db_name)
+
         cursor.execute(f"""
             SELECT
                 tc.TABLE_NAME,
@@ -433,18 +510,18 @@ class SnowflakeLoader(BaseLoader):
                 kcu.COLUMN_NAME,
                 ccu.TABLE_NAME AS REFERENCED_TABLE_NAME,
                 ccu.COLUMN_NAME AS REFERENCED_COLUMN_NAME
-            FROM {db_name}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            JOIN {db_name}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+            FROM {quoted_db}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+            JOIN {quoted_db}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
                 ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
                 AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
                 AND tc.TABLE_NAME = kcu.TABLE_NAME
-            JOIN {db_name}.INFORMATION_SCHEMA.CONSTRAINT_COLUMN_USAGE ccu
+            JOIN {quoted_db}.INFORMATION_SCHEMA.CONSTRAINT_COLUMN_USAGE ccu
                 ON tc.CONSTRAINT_NAME = ccu.CONSTRAINT_NAME
                 AND tc.TABLE_SCHEMA = ccu.TABLE_SCHEMA
-            WHERE tc.TABLE_SCHEMA = '{schema_name}'
+            WHERE tc.TABLE_SCHEMA = %s
             AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
             ORDER BY tc.TABLE_NAME, tc.CONSTRAINT_NAME;
-        """)
+        """, (schema_name,))
 
         relationships = {}
         for rel_info in cursor.fetchall():
