@@ -28,6 +28,10 @@ const DatabaseModal = ({ open, onOpenChange }: DatabaseModalProps) => {
   const [database, setDatabase] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  // Snowflake-specific fields
+  const [account, setAccount] = useState("");
+  const [schema, setSchema] = useState("PUBLIC");
+  const [warehouse, setWarehouse] = useState("COMPUTE_WH");
   const [isConnecting, setIsConnecting] = useState(false);
   const [connectionSteps, setConnectionSteps] = useState<ConnectionStep[]>([]);
   const { refreshGraphs } = useDatabase();
@@ -72,13 +76,24 @@ const DatabaseModal = ({ open, onOpenChange }: DatabaseModalProps) => {
         return;
       }
     } else {
-      if (!selectedDatabase || !host || !port || !database || !username) {
-        toast({
-          title: "Missing Information",
-          description: "Please fill in all required fields",
-          variant: "destructive",
-        });
-        return;
+      if (selectedDatabase === 'snowflake') {
+        if (!account || !database || !username) {
+          toast({
+            title: "Missing Information",
+            description: "Please fill in all required fields (account, database, username)",
+            variant: "destructive",
+          });
+          return;
+        }
+      } else {
+        if (!selectedDatabase || !host || !port || !database || !username) {
+          toast({
+            title: "Missing Information",
+            description: "Please fill in all required fields",
+            variant: "destructive",
+          });
+          return;
+        }
       }
     }
     
@@ -89,11 +104,20 @@ const DatabaseModal = ({ open, onOpenChange }: DatabaseModalProps) => {
       // Build the connection URL
       let dbUrl = connectionUrl;
       if (connectionMode === 'manual') {
-        const protocol = selectedDatabase === 'mysql' ? 'mysql' : 'postgresql';
-        const builtUrl = new URL(`${protocol}://${host}:${port}/${database}`);
-        builtUrl.username = username;
-        builtUrl.password = password;
-        dbUrl = builtUrl.toString();
+        if (selectedDatabase === 'snowflake') {
+          // Build Snowflake URL: snowflake://username:password@account/database/schema?warehouse=warehouse_name
+          const builtUrl = new URL(`snowflake://${account}/${database}/${schema}`);
+          builtUrl.username = username;
+          builtUrl.password = password;
+          builtUrl.searchParams.set('warehouse', warehouse);
+          dbUrl = builtUrl.toString();
+        } else {
+          const protocol = selectedDatabase === 'mysql' ? 'mysql' : 'postgresql';
+          const builtUrl = new URL(`${protocol}://${host}:${port}/${database}`);
+          builtUrl.username = username;
+          builtUrl.password = password;
+          dbUrl = builtUrl.toString();
+        }
       }
 
       // Make streaming request
@@ -175,6 +199,9 @@ const DatabaseModal = ({ open, onOpenChange }: DatabaseModalProps) => {
               setDatabase("");
               setUsername("");
               setPassword("");
+              setAccount("");
+              setSchema("PUBLIC");
+              setWarehouse("COMPUTE_WH");
               setConnectionSteps([]);
             }, 1000);
           } else {
@@ -237,7 +264,7 @@ const DatabaseModal = ({ open, onOpenChange }: DatabaseModalProps) => {
             Connect to Database
           </DialogTitle>
           <DialogDescription className="text-sm text-muted-foreground">
-            Connect to PostgreSQL or MySQL database using a connection URL or manual entry.{" "}
+            Connect to PostgreSQL, MySQL, or Snowflake database using a connection URL or manual entry.{" "}
             <a
               href="https://www.falkordb.com/privacy-policy/"
               target="_blank"
@@ -272,6 +299,12 @@ const DatabaseModal = ({ open, onOpenChange }: DatabaseModalProps) => {
                   <div className="flex items-center">
                     <div className="w-4 h-4 bg-orange-500 rounded-sm mr-2"></div>
                     MySQL
+                  </div>
+                </SelectItem>
+                <SelectItem value="snowflake" className="focus:bg-purple-500/20 focus:text-foreground" data-testid="snowflake-option">
+                  <div className="flex items-center">
+                    <div className="w-4 h-4 bg-cyan-500 rounded-sm mr-2"></div>
+                    Snowflake
                   </div>
                 </SelectItem>
               </SelectContent>
@@ -313,75 +346,161 @@ const DatabaseModal = ({ open, onOpenChange }: DatabaseModalProps) => {
                 placeholder={
                   selectedDatabase === 'postgresql'
                     ? 'postgresql://username:password@host:5432/database'
-                    : 'mysql://username:password@host:3306/database'
+                    : selectedDatabase === 'mysql'
+                    ? 'mysql://username:password@host:3306/database'
+                    : 'snowflake://username:password@account/database/schema?warehouse=warehouse_name'
                 }
                 value={connectionUrl}
                 onChange={(e) => setConnectionUrl(e.target.value)}
                 className="bg-muted border-border font-mono text-sm focus-visible:ring-purple-500"
               />
               <p className="text-xs text-muted-foreground">
-                Enter your database connection string
+                {selectedDatabase === 'snowflake'
+                  ? 'Enter your Snowflake connection string (schema defaults to PUBLIC, warehouse to COMPUTE_WH)'
+                  : 'Enter your database connection string'}
               </p>
             </div>
           )}
 
           {selectedDatabase && connectionMode === 'manual' && (
             <>
-              <div className="space-y-2">
-                <Label htmlFor="host" className="text-sm font-medium">Host</Label>
-                <Input
-                  id="host"
-                  placeholder="localhost"
-                  value={host}
-                  onChange={(e) => setHost(e.target.value)}
-                  className="bg-muted border-border focus-visible:ring-purple-500"
-                />
-              </div>
+              {selectedDatabase === 'snowflake' ? (
+                <>
+                  <div className="space-y-2">
+                    <Label htmlFor="account" className="text-sm font-medium">Account</Label>
+                    <Input
+                      id="account"
+                      placeholder="myorg-account"
+                      value={account}
+                      onChange={(e) => setAccount(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Your Snowflake account identifier (e.g., myorg-account)
+                    </p>
+                  </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="port" className="text-sm font-medium">Port</Label>
-                <Input
-                  id="port"
-                  placeholder={selectedDatabase === "postgresql" ? "5432" : "3306"}
-                  value={port}
-                  onChange={(e) => setPort(e.target.value)}
-                  className="bg-muted border-border focus-visible:ring-purple-500"
-                />
-              </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="database" className="text-sm font-medium">Database Name</Label>
+                    <Input
+                      id="database"
+                      placeholder="my_database"
+                      value={database}
+                      onChange={(e) => setDatabase(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                  </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="database" className="text-sm font-medium">Database Name</Label>
-                <Input
-                  id="database"
-                  placeholder="my_database"
-                  value={database}
-                  onChange={(e) => setDatabase(e.target.value)}
-                  className="bg-muted border-border focus-visible:ring-purple-500"
-                />
-              </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="schema" className="text-sm font-medium">Schema</Label>
+                    <Input
+                      id="schema"
+                      placeholder="PUBLIC"
+                      value={schema}
+                      onChange={(e) => setSchema(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Defaults to PUBLIC if not specified
+                    </p>
+                  </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="username" className="text-sm font-medium">Username</Label>
-                <Input
-                  id="username"
-                  placeholder="username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="bg-muted border-border focus-visible:ring-purple-500"
-                />
-              </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="warehouse" className="text-sm font-medium">Warehouse</Label>
+                    <Input
+                      id="warehouse"
+                      placeholder="COMPUTE_WH"
+                      value={warehouse}
+                      onChange={(e) => setWarehouse(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Defaults to COMPUTE_WH if not specified
+                    </p>
+                  </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="password" className="text-sm font-medium">Password</Label>
-                <Input
-                  id="password"
-                  type="password"
-                  placeholder="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="bg-muted border-border focus-visible:ring-purple-500"
-                />
-              </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="username" className="text-sm font-medium">Username</Label>
+                    <Input
+                      id="username"
+                      placeholder="username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="password" className="text-sm font-medium">Password</Label>
+                    <Input
+                      id="password"
+                      type="password"
+                      placeholder="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    <Label htmlFor="host" className="text-sm font-medium">Host</Label>
+                    <Input
+                      id="host"
+                      placeholder="localhost"
+                      value={host}
+                      onChange={(e) => setHost(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="port" className="text-sm font-medium">Port</Label>
+                    <Input
+                      id="port"
+                      placeholder={selectedDatabase === "postgresql" ? "5432" : "3306"}
+                      value={port}
+                      onChange={(e) => setPort(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="database" className="text-sm font-medium">Database Name</Label>
+                    <Input
+                      id="database"
+                      placeholder="my_database"
+                      value={database}
+                      onChange={(e) => setDatabase(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="username" className="text-sm font-medium">Username</Label>
+                    <Input
+                      id="username"
+                      placeholder="username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="password" className="text-sm font-medium">Password</Label>
+                    <Input
+                      id="password"
+                      type="password"
+                      placeholder="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="bg-muted border-border focus-visible:ring-purple-500"
+                    />
+                  </div>
+                </>
+              )}
             </>
           )}
 
